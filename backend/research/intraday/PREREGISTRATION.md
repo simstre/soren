@@ -37,5 +37,13 @@ It passes only if, on the holdout:
 A block-bootstrap 90% interval and the deflated Sharpe are reported either way.
 If it fails, the finding is that it failed.
 
+## Data notes added before the first run
+Quotes are Dukascopy 1-minute bid and ask bars from 2017-02. Its volume is not
+market volume, so "VWAP" in the noise rule is an equal-weighted session average
+price, with the vendor-volume version reported as a sensitivity check.
+vwap_revert still needs volume and uses the vendor's, so its result here is
+indicative. Minutes without quotes are dropped, and days missing more than 20
+minutes are skipped.
+
 ## Changes after the first run
 None.

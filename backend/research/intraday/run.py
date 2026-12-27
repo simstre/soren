@@ -176,6 +176,10 @@ def main():
                 for lb in (7, 14, 28, 56) for w in (0.75, 1.0, 1.25, 1.5)
                 for c in [combine([run_positions(panels[s], S.noise_area(panels[s], lb, w)).daily
                                    for s in CORE])]}
+            vw = combine([run_positions(panels[s], S.noise_area(
+                panels[s], volume_weighted=True)).daily for s in CORE])
+            out["sensitivity"]["vendor volume VWAP"] = {
+                "dev": stats(cut(vw, *dev))["sharpe"], "holdout": stats(cut(vw, *ho))["sharpe"]}
         cut(daily, *full).to_csv(a.out / "daily_returns.csv", float_format="%.8f")
         pd.concat([base[s, pick].trades.assign(symbol=s) for s in CORE]).to_csv(
             a.out / f"trades_{pick}.csv", index=False, float_format="%.8f")

@@ -79,3 +79,19 @@ def test_no_edge_on_random_walk():
         t = r.gross.mean() / r.gross.std() * np.sqrt(len(r.gross))
         assert abs(t) < 3
         assert r.daily.sum() < r.gross.sum()
+
+
+def test_prep_drops_padding_and_undoes_splits():
+    from research.intraday.prep import back_adjust, mid_bars
+    b = make_bars(days=4)
+    q = pd.DataFrame({f"{s}_{c}": b[c] + (d if c != "volume" else 0)
+                      for s, d in (("bid", -0.01), ("ask", 0.01)) for c in b})
+    q.iloc[7, q.columns.get_loc("bid_volume")] = 0
+    m = mid_bars(q)
+    assert len(m) == len(b) - 1
+    np.testing.assert_allclose(m.close.iloc[-1], b.close.iloc[-1])
+    day3 = pd.Timestamp("2021-01-06")
+    raw = m.copy()
+    raw.loc[raw.index.tz_localize(None) < day3, ["open", "high", "low", "close"]] *= 4
+    fixed = back_adjust(raw, pd.Series({day3: 4.0}))
+    np.testing.assert_allclose(fixed.close, m.close)

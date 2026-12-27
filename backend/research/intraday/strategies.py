@@ -23,17 +23,22 @@ def noise_bands(p: Panel, lookback=14, width=1.0):
     return np.maximum(o, prev) * (1 + sigma), np.minimum(o, prev) * (1 - sigma)
 
 
-def session_vwap(p: Panel) -> np.ndarray:
+def session_vwap(p: Panel, volume_weighted=False) -> np.ndarray:
+    """Session average price. Equal-weighted by default, because the quote
+    feed's volume is the vendor's own and not market volume."""
     tp = (p.high + p.low + p.close) / 3
     vol = np.cumsum(p.volume, 1)
     twap = np.cumsum(tp, 1) / np.arange(1, BARS + 1)
+    if not volume_weighted:
+        return twap
     with np.errstate(divide="ignore", invalid="ignore"):
         return np.where(vol > 0, np.cumsum(tp * p.volume, 1) / vol, twap)
 
 
-def noise_area(p: Panel, lookback=14, width=1.0, every=30) -> np.ndarray:
+def noise_area(p: Panel, lookback=14, width=1.0, every=30,
+               volume_weighted=False) -> np.ndarray:
     upper, lower = noise_bands(p, lookback, width)
-    vwap = session_vwap(p)
+    vwap = session_vwap(p, volume_weighted)
     long_stop, short_stop = np.maximum(upper, vwap), np.minimum(lower, vwap)
     pos = np.zeros_like(p.close)
     cur = np.zeros(len(pos))
