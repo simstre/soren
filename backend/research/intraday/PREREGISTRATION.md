@@ -46,4 +46,8 @@ indicative. Minutes without quotes are dropped, and days missing more than 20
 minutes are skipped.
 
 ## Changes after the first run
-None.
+- After the development run, before the holdout was opened: added reports (no
+  rule changes) for the period after the noise paper was published
+  (2024-05 on, and 2025 on), later fills, looser missing-data rules, and long
+  or short only. The pass mark is unchanged. The development run chose `noise`.
+- The holdout is only partly unseen for `noise`: its paper's data runs into 2024.

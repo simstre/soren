@@ -27,11 +27,11 @@ GRIDS = {"noise": S.noise_area, "last30": S.last_half_hour, "vwap_revert": S.vwa
 NAMES = [*GRIDS, "orb5"]
 
 
-def load(folder: Path, symbol: str):
+def load(folder: Path, symbol: str, max_missing: int = 20):
     bars = pd.read_parquet(folder / f"{symbol}_1m.parquet")
     f = folder / f"{symbol}_div.csv"
     div = pd.read_csv(f, index_col=0).iloc[:, 0] if f.exists() else None
-    return build_panel(symbol, bars, div)
+    return build_panel(symbol, bars, div, max_missing)
 
 
 def run_orb(p, cost_mult=1.0) -> Result:
@@ -169,6 +169,24 @@ def main():
         daily["buy_hold"] = hold
         out["buy_hold"] = {"dev": stats(cut(hold, *dev)), "holdout": stats(cut(hold, *ho))}
         out["corr_buy_hold"] = float(cut(x, *full).corr(hold))
+        # The noise paper came out in May 2024 and a later revision runs to Dec 2024.
+        out["unseen"] = {start: {n: stats(cut(port[n], start, last)) for n in NAMES}
+                         for start in ("2024-05-01", "2025-01-01")}
+        out["unseen_bootstrap"] = {start: bootstrap(cut(x, start, last))
+                                   for start in ("2024-05-01", "2025-01-01")}
+        if pick in GRIDS:
+            late = lambda q: np.column_stack([np.zeros(len(q)), q[:, :-1]])
+            loose = {s: load(a.data, s, 180) for s in CORE}
+            variants = {
+                "filled one minute later": [run_positions(
+                    panels[s], late(GRIDS[pick](panels[s]))).daily for s in CORE],
+                "keep days with up to 180 missing minutes": [run(loose[s], pick).daily for s in CORE],
+                "long only": [run_positions(panels[s], np.maximum(
+                    GRIDS[pick](panels[s]), 0)).daily for s in CORE],
+                "short only": [run_positions(panels[s], np.minimum(
+                    GRIDS[pick](panels[s]), 0)).daily for s in CORE]}
+            out["variants"] = {k: {w: stats(cut(combine(v), *d)) for w, d in
+                                   (("dev", dev), ("holdout", ho))} for k, v in variants.items()}
         if pick == "noise":
             out["sensitivity"] = {
                 f"lookback={lb},width={w}": {k: stats(cut(c, *v))["sharpe"]
