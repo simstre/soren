@@ -184,20 +184,26 @@ def main():
     start = 80
     dates, Y, C = dates[start:], Y[:, start:], C[start:]
     F = {n: v[start:] for n, v in F.items()}
-    search, confirm = dates <= SEARCH_END, (dates > SEARCH_END) & (dates <= CONFIRM_END)
+    search = dates <= SEARCH_END
     names, S = signals(F, dates, search)
     lab = labels(names)
     G, K = rule_pnl(S, Y, C)
 
-    t_search, side = net_t(G[:, search], K[:, search])
     rng = np.random.default_rng(11)
     best = []
     for _ in range(a.shuffles):
         perm = rng.permutation(search.sum())
         g, k = rule_pnl(S[:, search], Y[:, search][:, perm], C[search][perm])
         best.append(net_t(g, k)[0].max())
-    bar = float(np.percentile(best, 95))
+    finish(a.out, a.holdout, lab, G, K, dates, best, {"symbols": syms})
 
+
+def finish(out_dir: Path, holdout: bool, lab, G, K, dates, best, extra: dict, name="discover",
+           G_late=None):
+    """Rank on the search period, confirm the top 20, and (with ``holdout``) run the final test."""
+    search, confirm = dates <= SEARCH_END, (dates > SEARCH_END) & (dates <= CONFIRM_END)
+    t_search, side = net_t(G[:, search], K[:, search])
+    bar = float(np.percentile(best, 95))
     net = side[:, None] * G - K
     order, kept = np.argsort(-t_search), []
     for i in order:
@@ -206,7 +212,7 @@ def main():
         if all(abs(np.corrcoef(net[i, search], net[j, search])[0, 1]) < 0.7 for j in kept):
             kept.append(int(i))
     t_conf = tstat(net[kept][:, confirm])
-    out = {"symbols": syms, "first_day": str(dates[0].date()), "last_day": str(dates[-1].date()),
+    out = {**extra, "first_day": str(dates[0].date()), "last_day": str(dates[-1].date()),
            "days": {"search": int(search.sum()), "confirm": int(confirm.sum())},
            "rules_tested": len(lab), "luck_bar_t": bar, "median_luck_best_t": float(np.median(best)),
            "rules_beating_luck_bar": int((t_search > bar).sum()), "kept": []}
@@ -223,13 +229,16 @@ def main():
             "confirm_gross_bp_per_day": float((side[i] * G[i, confirm]).mean() * 1e4)})
         if ok:
             confirmed.append(i)
+            if G_late is not None:
+                late = side[i] * G_late[i] - K[i]
+                out["kept"][-1]["confirm_t_entry_one_bar_later"] = float(tstat(late[confirm]))
     out["confirmed"] = [lab[i] for i in confirmed]
 
-    if a.holdout:
-        frozen = json.loads((a.out / "discover.json").read_text())["confirmed"]
+    if holdout:
+        frozen = json.loads((out_dir / f"{name}.json").read_text())["confirmed"]
         if frozen != out["confirmed"]:
-            raise SystemExit(f"confirmed rules differ from discover.json: {frozen} vs {out['confirmed']}")
-    if a.holdout and confirmed:
+            raise SystemExit(f"confirmed rules differ from the saved search: {frozen} vs {out['confirmed']}")
+    if holdout and confirmed:
         final = dates > CONFIRM_END
         idx = dates[final]
         combo = pd.Series(net[confirmed][:, final].mean(0), idx)
@@ -240,9 +249,12 @@ def main():
                         "by_rule": {lab[i]: stats(pd.Series(net[i, final], idx)) for i in confirmed},
                         "confirm_period_combined": stats(pd.Series(
                             net[confirmed][:, confirm].mean(0), dates[confirm]))}
+        if G_late is not None:
+            late = (side[confirmed, None] * G_late[confirmed] - K[confirmed])[:, final].mean(0)
+            out["final"]["combined_entry_one_bar_later"] = stats(pd.Series(late, idx))
         pd.DataFrame(net[confirmed].T, dates, [lab[i] for i in confirmed]).to_csv(
-            a.out / "discovered_rules_daily.csv", float_format="%.8f")
-    f = a.out / ("discover_final.json" if a.holdout else "discover.json")
+            out_dir / f"{name}_rules_daily.csv", float_format="%.8f")
+    f = out_dir / (f"{name}_final.json" if holdout else f"{name}.json")
     f.write_text(json.dumps(out, indent=1, default=float))
     print(json.dumps(out, indent=1, default=float))
 
