@@ -90,7 +90,16 @@ def norm(x: np.ndarray) -> np.ndarray:
     return pd.DataFrame(x).rolling(14, min_periods=10).mean().shift(1).to_numpy()
 
 
-def stock_features(b: dict[str, np.ndarray], adj_open, adj_close, dollar_volume):
+def daily_measures(open_: pd.DataFrame, close: pd.DataFrame, dollar_volume: pd.DataFrame):
+    """Per-day measures (date x symbol) on the full trading calendar, early closes included."""
+    r = close.pct_change(fill_method=None)
+    dvol = r.rolling(14, min_periods=10).std().shift(1)
+    return {"gap": (open_ / close.shift(1) - 1) / dvol, "prev_day": r.shift(1) / dvol,
+            "prev_5_days": close.pct_change(5, fill_method=None).shift(1) / dvol, "vol_level": dvol,
+            "dollar_volume": dollar_volume.rolling(60, min_periods=40).median().shift(1)}
+
+
+def stock_features(b: dict[str, np.ndarray], daily: dict[str, np.ndarray]):
     """Day x decision-time features and targets for one stock.
 
     Column j uses bars before TIMES5[j]. A stock is tradable at a decision only
@@ -100,9 +109,7 @@ def stock_features(b: dict[str, np.ndarray], adj_open, adj_close, dollar_volume)
     seen = b["seen"]
     o, c = b["open"][:, :1], b["close"]
     dollars = b["volume"] * b["vwap"]               # unaffected by splits, unlike share volume
-    r = pd.Series(adj_close).pct_change()
-    dvol = r.rolling(14, min_periods=10).std().shift(1).to_numpy()
-    dv = dvol[:, None]
+    dv = np.asarray(daily["vol_level"], float)[:, None]
     logc = np.log(np.column_stack([b["open"][:, 0], c]))
     r1 = np.diff(logc, axis=1)
     hi, lo = np.maximum.accumulate(b["high"], 1), np.minimum.accumulate(b["low"], 1)
@@ -118,9 +125,8 @@ def stock_features(b: dict[str, np.ndarray], adj_open, adj_close, dollar_volume)
         size = (cum_d / np.cumsum(b["trade_count"], 1))[:, k]
         rv = np.cumsum(r1**2, 1)[:, k] * some
         last = dollars[:, k] * some
-        gap = adj_open / pd.Series(adj_close).shift(1).to_numpy() - 1
         f = {
-            "gap": day(gap) / dv,
+            "gap": day(daily["gap"]),
             "move_since_open": (c[:, k] / o - 1) / dv,
             "move_30m": back(6) / dv,
             "move_5m": back(1) / dv,
@@ -133,11 +139,11 @@ def stock_features(b: dict[str, np.ndarray], adj_open, adj_close, dollar_volume)
             "efficiency": np.abs(logc[:, TIMES5] - logc[:, :1]) / np.cumsum(np.abs(r1), 1)[:, k],
             "since_high": since_hi[:, k] / TIMES5,
             "since_low": since_lo[:, k] / TIMES5,
-            "prev_day": day(r.shift(1)) / dv,
-            "prev_5_days": day(pd.Series(adj_close).pct_change(5).shift(1)) / dv,
+            "prev_day": day(daily["prev_day"]),
+            "prev_5_days": day(daily["prev_5_days"]),
             "prev_last_30m": day(pd.Series(c[:, -1] / c[:, 71] - 1).shift(1)) / dv,
-            "vol_level": day(dvol),
-            "dollar_volume": day(pd.Series(dollar_volume).rolling(60, min_periods=40).median().shift(1)),
+            "vol_level": day(daily["vol_level"]),
+            "dollar_volume": day(daily["dollar_volume"]),
         }
         f["gap_size"] = np.abs(f["gap"])
         ok = seen[:, :1] & seen[:, k] & seen[:, TIMES5]
@@ -167,8 +173,9 @@ def load(folder: Path, cache: Path, end: pd.Timestamp | None):
     daily = pd.read_parquet(folder / "daily.parquet")
     daily["date"] = pd.to_datetime(daily.date)
     daily = daily[daily.date <= dates[-1]]
-    wide = {c: daily.pivot(index="date", columns="symbol", values=c).reindex(index=dates, columns=symbols)
-            for c in ("open", "close", "dollar_volume")}
+    wide = [daily.pivot(index="date", columns="symbol", values=c).reindex(columns=symbols)
+            for c in ("open", "close", "dollar_volume")]
+    dm = {k: v.reindex(dates).to_numpy() for k, v in daily_measures(*wide).items()}
     uni = pd.read_parquet(folder / "universe.parquet")
     month = pd.to_datetime(uni.month).dt.to_period("M")
     pairs = set(zip(month, uni.symbol))
@@ -179,8 +186,7 @@ def load(folder: Path, cache: Path, end: pd.Timestamp | None):
     F, Y = None, np.full((4, n, len(TIMES5), len(symbols)), np.nan, np.float32)
     for i, s in enumerate(symbols):
         b = fill({c: np.asarray(cubes[c][:, :, i], float)[rows] for c in FIELDS})
-        f, y = stock_features(b, wide["open"][s].to_numpy(), wide["close"][s].to_numpy(),
-                              wide["dollar_volume"][s].to_numpy())
+        f, y = stock_features(b, {k: v[:, i] for k, v in dm.items()})
         if F is None:
             F = {k: np.full((n, len(TIMES5), len(symbols)), np.nan, np.float32) for k in f}
         for k, x in f.items():

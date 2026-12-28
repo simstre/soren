@@ -64,6 +64,8 @@ A review before any real data was loaded led to these fixes:
   the decision and at the entry. An exit during a halt uses the next real price.
 - Volume measures use dollar volume, so splits do not look like volume spikes.
 - 14-day norms need 10 of the 14 days, so one missing day does not blank weeks.
+- Daily measures (gap, previous-day moves, volatility) are computed on the full
+  calendar before early closes are dropped.
 - The one-bar-later result is reported for all 20 kept rules.
 - The data vendor's free history starts in 2016, so the universe starts in the
   first month with 60 days of history.

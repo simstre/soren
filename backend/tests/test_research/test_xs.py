@@ -21,6 +21,11 @@ def daily_of(b):
     return b["open"][:, 0], b["close"][:, -1], b["close"][:, -1] * b["volume"].sum(1)
 
 
+def measures(open_, close, dollars):
+    m = xs.daily_measures(*(pd.DataFrame({"X": v}) for v in (open_, close, dollars)))
+    return {k: v["X"].to_numpy() for k, v in m.items()}
+
+
 def test_features_use_only_bars_before_the_decision():
     a = day_bars(days=60)
     day, j = 50, 5
@@ -29,10 +34,10 @@ def test_features_use_only_bars_before_the_decision():
         b[k][day, xs.TIMES5[j]:] *= 1.3
         b[k][day + 1:] *= 1.3
     b["seen"][day, xs.TIMES5[j] + 1:] = False
-    fa, _ = xs.stock_features(a, *daily_of(a))
+    fa, _ = xs.stock_features(a, measures(*daily_of(a)))
     da = daily_of(b)
     op = da[0].copy(); op[day] = a["open"][day, 0]
-    fb, _ = xs.stock_features(b, op, da[1], da[2])
+    fb, _ = xs.stock_features(b, measures(op, da[1], da[2]))
     assert all(np.isfinite(v[day, :j + 1]).all() for v in fa.values())
     for name in fa:
         np.testing.assert_allclose(fa[name][:day], fb[name][:day], err_msg=name)
@@ -41,7 +46,7 @@ def test_features_use_only_bars_before_the_decision():
 
 def test_targets():
     b = day_bars(days=20)
-    _, y = xs.stock_features(b, *daily_of(b))
+    _, y = xs.stock_features(b, measures(*daily_of(b)))
     np.testing.assert_allclose(y[0][:, 1], b["open"][:, 12] / b["open"][:, 6] - 1)
     np.testing.assert_allclose(y[0][:, -1], b["close"][:, -1] / b["open"][:, 72] - 1)
     np.testing.assert_allclose(y[1][:, 0], b["close"][:, -1] / b["open"][:, 1] - 1)
@@ -74,9 +79,9 @@ def test_halts_are_not_traded_and_do_not_reach_back():
     for k in ("open", "high", "low", "close", "vwap"):
         raw[k][35, 40:] *= 1.10                     # reopens 10% higher
     halted = xs.fill(raw)
-    d = daily_of(b)
-    f0, y0 = xs.stock_features(b, *d)
-    f1, y1 = xs.stock_features(halted, *d)
+    d = measures(*daily_of(b))
+    f0, y0 = xs.stock_features(b, d)
+    f1, y1 = xs.stock_features(halted, d)
     j = list(xs.TIMES5)
     for name in f0:                                 # decisions before the halt are untouched
         np.testing.assert_allclose(f0[name][35, :j.index(30)], f1[name][35, :j.index(30)], err_msg=name)
@@ -185,3 +190,12 @@ def test_load_cuts_the_future_and_matches_longer_load(tmp_path):
     a = xs.all_pnl(F1, Y1, m1, fit)
     b = xs.all_pnl(F2, Y2, m2, np.arange(109) < 50)
     np.testing.assert_allclose(a[1], b[1][:, :n], atol=1e-7)
+
+
+def test_gap_after_an_early_close_uses_that_day's_close():
+    close = pd.DataFrame({"X": np.r_[np.full(20, 100.0) * (1 + 0.01 * (-1) ** np.arange(20)), 105.0, 105.0]})
+    open_ = close.shift(1).fillna(100.0)
+    m = xs.daily_measures(open_, close, close * 1e6)
+    assert m["gap"]["X"].iloc[21] == 0              # day 20 (an early close) ended at 105
+    kept = m["gap"].drop(index=20)                  # dropping it afterwards leaves the gap alone
+    assert kept["X"].iloc[-1] == 0
