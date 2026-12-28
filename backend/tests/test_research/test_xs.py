@@ -192,7 +192,7 @@ def test_load_cuts_the_future_and_matches_longer_load(tmp_path):
     np.testing.assert_allclose(a[1], b[1][:, :n], atol=1e-7)
 
 
-def test_gap_after_an_early_close_uses_that_day's_close():
+def test_gap_after_an_early_close_uses_that_close():
     close = pd.DataFrame({"X": np.r_[np.full(20, 100.0) * (1 + 0.01 * (-1) ** np.arange(20)), 105.0, 105.0]})
     open_ = close.shift(1).fillna(100.0)
     m = xs.daily_measures(open_, close, close * 1e6)
