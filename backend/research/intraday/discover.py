@@ -227,11 +227,12 @@ def finish(out_dir: Path, holdout: bool, lab, G, K, dates, best, extra: dict, na
             "search_net_bp_per_day": float(net[i, search].mean() * 1e4),
             "confirm_net_bp_per_day": float(net[i, confirm].mean() * 1e4),
             "confirm_gross_bp_per_day": float((side[i] * G[i, confirm]).mean() * 1e4)})
+        if G_late is not None:
+            late = side[i] * G_late[i] - K[i]
+            out["kept"][-1]["search_t_entry_one_bar_later"] = float(tstat(late[search]))
+            out["kept"][-1]["confirm_t_entry_one_bar_later"] = float(tstat(late[confirm]))
         if ok:
             confirmed.append(i)
-            if G_late is not None:
-                late = side[i] * G_late[i] - K[i]
-                out["kept"][-1]["confirm_t_entry_one_bar_later"] = float(tstat(late[confirm]))
     out["confirmed"] = [lab[i] for i in confirmed]
 
     if holdout:

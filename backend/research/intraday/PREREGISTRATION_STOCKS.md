@@ -56,5 +56,17 @@ Bars cannot show the bid-ask spread actually paid, shorting is assumed always
 possible at no fee within the day, and trading 60 stocks at once every
 30 minutes is assumed to move no prices.
 
+## Changes before the first run
+A review before any real data was loaded led to these fixes:
+- Early-close days are left out by the calendar, not by counting a stock's bars
+  after the fact.
+- A stock is traded at a decision only if it has real bars at 9:30, just before
+  the decision and at the entry. An exit during a halt uses the next real price.
+- Volume measures use dollar volume, so splits do not look like volume spikes.
+- 14-day norms need 10 of the 14 days, so one missing day does not blank weeks.
+- The one-bar-later result is reported for all 20 kept rules.
+- The data vendor's free history starts in 2016, so the universe starts in the
+  first month with 60 days of history.
+
 ## Changes after the first run
 None.

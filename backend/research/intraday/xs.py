@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .discover import CONFIRM_END, SEARCH_END, _norm, finish, labels, net_t
+from .discover import CONFIRM_END, SEARCH_END, finish, labels, net_t
 
 B = 78                                             # 5-minute bars in a session
 TIMES5 = np.array([1, *range(6, 73, 6)])           # entry bar; features use bars before it
@@ -55,32 +55,53 @@ def build_cubes(folder: Path, cache: Path):
             cubes[c][di[ok], bar[ok], si[ok]] = df[c].to_numpy(np.float32)[ok]
     for c in cubes.values():
         c.flush()
-    pd.Series(dates).to_frame("date").to_parquet(cache / "dates.parquet")
+    seen = np.isfinite(cubes["close"])
+    traded = seen.any(1).sum(1)
+    late = seen[:, 72:].any(1).sum(1)
+    full = late > 0.5 * np.maximum(traded, 1)       # early closes have no bars in the last half hour
+    pd.DataFrame({"date": dates, "full": full}).to_parquet(cache / "dates.parquet")
     pd.Series(symbols).to_frame("symbol").to_parquet(cache / "symbols.parquet")
     return dates, symbols
 
 
 def fill(raw: dict[str, np.ndarray]):
-    """Fill missing bars with the last price and no volume. Days with under 70 bars become NaN."""
+    """Pad missing bars with the last price and no volume, and record which bars are real.
+
+    ``open_next`` is the open of the next real bar, the first price at which an
+    exit could trade after a halt.
+    """
     seen = np.isfinite(raw["close"])
     first = pd.DataFrame(raw["open"]).bfill(axis=1).iloc[:, 0].to_numpy()
     c = pd.DataFrame(raw["close"]).ffill(axis=1).to_numpy()
     c = np.where(np.isfinite(c), c, first[:, None])
     before = np.column_stack([first, c[:, :-1]])
-    out = {"close": c}
+    out = {"close": c, "seen": seen}
     for k in ("open", "high", "low", "vwap"):
-        out[k] = np.where(seen, raw[k], before)
-    out["volume"], out["trade_count"] = (np.where(seen, raw[k], 0.0) for k in ("volume", "trade_count"))
-    bad = seen.sum(1) < 70
-    return {k: np.where(bad[:, None], np.nan, v).astype(float) for k, v in out.items()}
+        out[k] = np.where(seen, raw[k], before).astype(float)
+    for k in ("volume", "trade_count"):
+        out[k] = np.where(seen, raw[k], 0.0).astype(float)
+    nxt = pd.DataFrame(np.where(seen, raw["open"], np.nan)).bfill(axis=1).to_numpy()
+    out["open_next"] = np.where(np.isfinite(nxt), nxt, c[:, -1:])
+    return out
+
+
+def norm(x: np.ndarray) -> np.ndarray:
+    """Average of the previous 14 days (at least 10 present), column by column."""
+    return pd.DataFrame(x).rolling(14, min_periods=10).mean().shift(1).to_numpy()
 
 
 def stock_features(b: dict[str, np.ndarray], adj_open, adj_close, dollar_volume):
-    """Day x decision-time features for one stock. Column j uses bars before TIMES5[j]."""
+    """Day x decision-time features and targets for one stock.
+
+    Column j uses bars before TIMES5[j]. A stock is tradable at a decision only
+    if it has real bars at 09:30, just before the decision and at the entry.
+    """
     k = TIMES5 - 1
-    o, c, v = b["open"][:, :1], b["close"], b["volume"]
+    seen = b["seen"]
+    o, c = b["open"][:, :1], b["close"]
+    dollars = b["volume"] * b["vwap"]               # unaffected by splits, unlike share volume
     r = pd.Series(adj_close).pct_change()
-    dvol = r.rolling(14).std().shift(1).to_numpy()
+    dvol = r.rolling(14, min_periods=10).std().shift(1).to_numpy()
     dv = dvol[:, None]
     logc = np.log(np.column_stack([b["open"][:, 0], c]))
     r1 = np.diff(logc, axis=1)
@@ -88,13 +109,15 @@ def stock_features(b: dict[str, np.ndarray], adj_open, adj_close, dollar_volume)
     bars = np.arange(B)[None]
     since_hi = bars - np.maximum.accumulate(np.where(b["high"] >= hi, bars, 0), 1)
     since_lo = bars - np.maximum.accumulate(np.where(b["low"] <= lo, bars, 0), 1)
-    cum_v, cum_n = np.cumsum(v, 1), np.cumsum(b["trade_count"], 1)
     day = lambda s: np.repeat(np.asarray(s, float)[:, None], len(TIMES5), 1)
     back = lambda n: c[:, k] / np.where(k - n >= 0, c[:, np.maximum(k - n, 0)], o) - 1
+    some = np.where(seen.any(1), 1.0, np.nan)[:, None]
     with np.errstate(divide="ignore", invalid="ignore"):
-        vwap = np.cumsum(b["vwap"] * v, 1) / cum_v
-        size = (cum_v / cum_n)[:, k]
-        rv = np.cumsum(r1**2, 1)[:, k]
+        cum_d = np.cumsum(dollars, 1) * some
+        vwap = cum_d / np.cumsum(b["volume"], 1)
+        size = (cum_d / np.cumsum(b["trade_count"], 1))[:, k]
+        rv = np.cumsum(r1**2, 1)[:, k] * some
+        last = dollars[:, k] * some
         gap = adj_open / pd.Series(adj_close).shift(1).to_numpy() - 1
         f = {
             "gap": day(gap) / dv,
@@ -103,10 +126,10 @@ def stock_features(b: dict[str, np.ndarray], adj_open, adj_close, dollar_volume)
             "move_5m": back(1) / dv,
             "range_position": (c[:, k] - lo[:, k]) / (hi[:, k] - lo[:, k]),
             "vs_vwap": (c[:, k] / vwap[:, k] - 1) / dv,
-            "vol_today": rv / _norm(rv),
-            "rel_volume": cum_v[:, k] / _norm(cum_v[:, k]),
-            "trade_size": size / _norm(size),
-            "volume_burst": v[:, k] / _norm(v[:, k]),
+            "vol_today": rv / norm(rv),
+            "rel_volume": cum_d[:, k] / norm(cum_d[:, k]),
+            "trade_size": size / norm(size),
+            "volume_burst": last / norm(last),
             "efficiency": np.abs(logc[:, TIMES5] - logc[:, :1]) / np.cumsum(np.abs(r1), 1)[:, k],
             "since_high": since_hi[:, k] / TIMES5,
             "since_low": since_lo[:, k] / TIMES5,
@@ -117,24 +140,29 @@ def stock_features(b: dict[str, np.ndarray], adj_open, adj_close, dollar_volume)
             "dollar_volume": day(pd.Series(dollar_volume).rolling(60, min_periods=40).median().shift(1)),
         }
         f["gap_size"] = np.abs(f["gap"])
-    y = []
-    for delay in (0, 1):                            # entry at the decision bar, then one bar later
-        t = TIMES5 + delay
-        entry = b["open"][:, t]
-        later = np.where((t + 6 < B)[None], b["open"][:, np.minimum(t + 6, B - 1)], c[:, -1:])
-        y += [later / entry - 1, c[:, -1:] / entry - 1]
-    y = np.stack(y)
-    return {n: np.where(np.isfinite(x), x, np.nan) for n, x in f.items()}, y
+        ok = seen[:, :1] & seen[:, k] & seen[:, TIMES5]
+        f = {n: np.where(ok & np.isfinite(x), x, np.nan) for n, x in f.items()}
+        y = []
+        for delay in (0, 1):                        # entry at the decision bar, then one bar later
+            t = TIMES5 + delay
+            entry = np.where(seen[:, t], b["open"][:, t], np.nan)
+            later = np.where((t + 6 < B)[None], b["open_next"][:, np.minimum(t + 6, B - 1)], c[:, -1:])
+            y += [later / entry - 1, c[:, -1:] / entry - 1]
+    return f, np.stack(y)
 
 
 def load(folder: Path, cache: Path, end: pd.Timestamp | None):
     """Features (day x time x symbol), targets, membership. Days after ``end`` are cut first."""
-    if not (cache / "symbols.parquet").exists():
+    done = cache / "symbols.parquet"
+    newest = max(p.stat().st_mtime for p in [folder / "universe.parquet", *(folder / "bars5").glob("*.parquet")])
+    if not done.exists() or done.stat().st_mtime < newest:
         build_cubes(folder, cache)
-    dates = pd.DatetimeIndex(pd.read_parquet(cache / "dates.parquet").date)
-    symbols = pd.Index(pd.read_parquet(cache / "symbols.parquet").symbol)
-    n = len(dates) if end is None else int((dates <= end).sum())
-    dates = dates[:n]
+    cal = pd.read_parquet(cache / "dates.parquet")
+    symbols = pd.Index(pd.read_parquet(done).symbol)
+    keep = cal.full.to_numpy() & (True if end is None else (cal.date <= end).to_numpy())
+    rows = np.flatnonzero(keep)                     # full sessions only; early closes are skipped
+    dates = pd.DatetimeIndex(cal.date[keep])
+    n = len(dates)
     cubes = {c: np.load(cache / f"{c}.npy", mmap_mode="r") for c in FIELDS}
     daily = pd.read_parquet(folder / "daily.parquet")
     daily["date"] = pd.to_datetime(daily.date)
@@ -150,7 +178,7 @@ def load(folder: Path, cache: Path, end: pd.Timestamp | None):
 
     F, Y = None, np.full((4, n, len(TIMES5), len(symbols)), np.nan, np.float32)
     for i, s in enumerate(symbols):
-        b = fill({c: np.asarray(cubes[c][:n, :, i], float) for c in FIELDS})
+        b = fill({c: np.asarray(cubes[c][:, :, i], float)[rows] for c in FIELDS})
         f, y = stock_features(b, wide["open"][s].to_numpy(), wide["close"][s].to_numpy(),
                               wide["dollar_volume"][s].to_numpy())
         if F is None:
