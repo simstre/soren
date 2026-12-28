@@ -19,7 +19,7 @@ norms for that time, trend efficiency, time since the day's high and low,
 previous-day moves, strength against the other ETFs, volatility regime, weekday)
 gives a rule: trade one way in its top fifth and the other way in its bottom
 fifth. Rules are also tested inside each third of five market states, at each
-time of day and pooled. That is about 8,000 rules. Direction is whichever made
+time of day and pooled. That is about 7,000 rules. Direction is whichever made
 money in the search period.
 
 ## Three periods
@@ -38,6 +38,13 @@ Costs: the larger of $0.01 a share and 0.5 bp on each side.
 ## Pass mark on the final test
 Net Sharpe at least 0.7, profitable at double costs, bootstrap chance of no
 profit below 5%. If nothing is confirmed, that is the result.
+
+## Changes before the first run
+A review before any result was seen found that one measure (strength against
+the other ETFs) was scaled by an average over all loaded days, including later
+ones. It now uses the previous 14 days. The final test also refuses to run if
+its confirmed rules differ from those saved by the search. The rule count is
+7,101.
 
 ## Changes after the first run
 None.

@@ -114,7 +114,8 @@ def load(folder: Path, end: pd.Timestamp | None):
         Y.append(y[:, ix]); C.append(cost[ix])
     F = {n: np.stack([f[n] for f in F], -1) for n in F[0]}
     raw = F.pop("_move_raw")
-    F["vs_other_etfs"] = (raw - raw.mean(-1, keepdims=True)) / np.nanmean(np.abs(raw), 0)[None]
+    scale = np.stack([_norm(np.abs(raw[..., i])) for i in range(raw.shape[-1])], -1)
+    F["vs_other_etfs"] = (raw - raw.mean(-1, keepdims=True)) / scale
     return dates, list(panels), F, np.stack(Y, -1), np.stack(C, -1)
 
 
@@ -224,6 +225,10 @@ def main():
             confirmed.append(i)
     out["confirmed"] = [lab[i] for i in confirmed]
 
+    if a.holdout:
+        frozen = json.loads((a.out / "discover.json").read_text())["confirmed"]
+        if frozen != out["confirmed"]:
+            raise SystemExit(f"confirmed rules differ from discover.json: {frozen} vs {out['confirmed']}")
     if a.holdout and confirmed:
         final = dates > CONFIRM_END
         idx = dates[final]

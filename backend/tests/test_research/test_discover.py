@@ -67,3 +67,22 @@ def test_planted_pattern_is_found_and_noise_is_not():
     from research.intraday.discover import labels
     other = np.array(["move_30m" not in x for x in labels(names)])
     assert t[other].max() < 4
+
+
+def test_earlier_days_do_not_change_when_later_data_is_loaded(tmp_path):
+    from research.intraday.discover import load, signals
+    rng = np.random.default_rng(2)
+    for i, s in enumerate(["SPY", "QQQ", "IWM"]):
+        b = make_bars(days=120, seed=i, sd=(4 + 3 * i) * 1e-4)
+        b["spread_bp"] = 0.5 + rng.random(len(b))
+        b.to_parquet(tmp_path / f"{s}_1m.parquet")
+    end = pd.Timestamp("2021-04-30")
+    d1, _, F1, Y1, C1 = load(tmp_path, end)
+    d2, _, F2, Y2, C2 = load(tmp_path, None)
+    n = len(d1)
+    assert 60 < n < len(d2) and (d1 == d2[:n]).all()
+    for name in F1:
+        np.testing.assert_allclose(F1[name], F2[name][:n], err_msg=name)
+    np.testing.assert_allclose(Y1, Y2[:, :n])
+    fit1, fit2 = np.arange(n) < 60, np.arange(len(d2)) < 60
+    np.testing.assert_array_equal(signals(F1, d1, fit1)[1], signals(F2, d2, fit2)[1][:, :n])
